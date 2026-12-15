@@ -106,7 +106,7 @@ id or an unknown environment does not block `tools/list`; tools then return an
 
 ## Tools
 
-All 138 tools return a JSON string. Names follow `qbo_<records>_<action>`.
+All 139 tools return a JSON string. Names follow `qbo_<records>_<action>`.
 
 Generic actions, per area:
 
@@ -148,6 +148,7 @@ Special tools:
 | `qbo_reports_profit_and_loss`, `_balance_sheet`, `_trial_balance`, `_general_ledger` | Financial reports | **start_date**, **end_date**, accounting_method (`Cash`, `Accrual`) |
 | `qbo_reports_cash_flow`, `_customer_sales`, `_vendor_expenses` | Financial reports | **start_date**, **end_date** |
 | `qbo_reports_aged_receivables`, `_aged_payables`, `_customer_balance` | Point-in-time reports | report_date (default today) |
+| `qbo_reports_aged_receivable_detail` | Receivables aging per open invoice (date, number, customer, due date, amount, open balance, by aging bucket) | report_date (default today), customer (ids, comma separated) |
 
 Errors come back as a JSON envelope instead of an exception:
 
@@ -208,7 +209,7 @@ uv run pytest
 
 ## Delivery notes
 
-- **Same tool contract.** All 138 tool names and their required parameters are unchanged from
+- **Same tool contract.** The 138 tool names and their required parameters are unchanged from
   the older version, and the same three `X-Qbo-*` headers are used.
 - **All tools always listed.** `qbo_navigate` remains for compatibility and only describes an
   area's tools.

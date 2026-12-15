@@ -43,6 +43,7 @@ _HANDWRITTEN = {
         "qbo_reports_customer_sales",
         "qbo_reports_vendor_expenses",
         "qbo_reports_aged_receivables",
+        "qbo_reports_aged_receivable_detail",
         "qbo_reports_aged_payables",
         "qbo_reports_customer_balance",
     ],

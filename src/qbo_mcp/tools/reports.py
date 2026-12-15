@@ -19,7 +19,7 @@ from mcp.server.fastmcp import FastMCP
 from pydantic import Field
 
 from ..api_client import QboClient
-from ._common import READ_ONLY, ClientFactory, compact, qbo_date, run_tool
+from ._common import READ_ONLY, ClientFactory, compact, qbo_date, record_id, run_tool
 
 StartDateReq = Annotated[str, Field(description="Report start date (YYYY-MM-DD).")]
 EndDateReq = Annotated[str, Field(description="Report end date (YYYY-MM-DD).")]
@@ -27,6 +27,9 @@ Method = Annotated[
     Literal["Cash", "Accrual"] | None, Field(description="Accounting basis (default: the company setting).")
 ]
 AsOf = Annotated[str | None, Field(description="Report as-of date (YYYY-MM-DD, default today).")]
+CustomerIds = Annotated[
+    str | None, Field(description="Only these customers: one QuickBooks customer id, or several separated by commas.")
+]
 
 
 async def _report(client: QboClient, name: str, params: dict[str, Any]) -> Any:
@@ -97,3 +100,22 @@ def register(mcp: FastMCP, client_factory: ClientFactory) -> None:
     as_of("qbo_reports_aged_receivables", "AgedReceivables", "Accounts receivable aging per customer as of a date.")
     as_of("qbo_reports_aged_payables", "AgedPayables", "Accounts payable aging per vendor as of a date.")
     as_of("qbo_reports_customer_balance", "CustomerBalance", "Open balance per customer as of a date.")
+
+    async def qbo_reports_aged_receivable_detail(report_date: AsOf = None, customer: CustomerIds = None) -> str:
+        async def action(client: QboClient) -> Any:
+            ids = None
+            if customer is not None and customer.strip():
+                ids = ",".join(record_id(item, "customer") for item in customer.split(",") if item.strip())
+            return await _report(
+                client,
+                "AgedReceivableDetail",
+                {"report_date": qbo_date(report_date, "report_date"), "customer": ids},
+            )
+
+        return await run_tool("qbo_reports_aged_receivable_detail", client_factory, action)
+
+    mcp.tool(
+        name="qbo_reports_aged_receivable_detail",
+        description="Accounts receivable aging per open invoice (number, customer, due date, open balance) as of a date.",
+        annotations=READ_ONLY,
+    )(qbo_reports_aged_receivable_detail)

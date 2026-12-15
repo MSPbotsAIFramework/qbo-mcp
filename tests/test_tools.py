@@ -122,6 +122,7 @@ EXPECTED_TOOLS: dict[str, set[str]] = {
     "qbo_refund_receipts_list": set(),
     "qbo_refund_receipts_update": {"DepositToAccountRef", "refundReceiptId", "Line", "CustomerRef", "SyncToken"},
     "qbo_reports_aged_payables": set(),
+    "qbo_reports_aged_receivable_detail": set(),
     "qbo_reports_aged_receivables": set(),
     "qbo_reports_balance_sheet": {"start_date", "end_date"},
     "qbo_reports_cash_flow": {"start_date", "end_date"},
@@ -180,7 +181,7 @@ def tools():
 
 def test_tool_names_are_stable(tools):
     assert set(tools) == set(EXPECTED_TOOLS)
-    assert len(tools) == 138
+    assert len(tools) == 139
 
 
 @pytest.mark.parametrize("name", sorted(EXPECTED_TOOLS))

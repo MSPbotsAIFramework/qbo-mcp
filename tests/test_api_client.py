@@ -342,7 +342,12 @@ async def test_expenses(monkeypatch):
 async def test_reports(monkeypatch):
     report = {"Header": {"ReportName": "ProfitAndLoss"}, "Rows": {}}
     rec = Recorder(
-        {"GET reports/ProfitAndLoss": report, "GET reports/AgedReceivables": report, "GET reports/CashFlow": report}
+        {
+            "GET reports/ProfitAndLoss": report,
+            "GET reports/AgedReceivables": report,
+            "GET reports/AgedReceivableDetail": report,
+            "GET reports/CashFlow": report,
+        }
     )
     assert (
         await _call(
@@ -361,6 +366,13 @@ async def test_reports(monkeypatch):
     )
     await _call(monkeypatch, rec, "qbo_reports_aged_receivables", {})
     assert "report_date" not in rec.calls("reports/AgedReceivables")[0].url.params
+    await _call(
+        monkeypatch, rec, "qbo_reports_aged_receivable_detail", {"report_date": "2026-12-15", "customer": "12, 34"}
+    )
+    params = rec.calls("reports/AgedReceivableDetail")[0].url.params
+    assert (params["report_date"], params["customer"]) == ("2026-12-15", "12,34")
+    bad_customer = await _call(monkeypatch, rec, "qbo_reports_aged_receivable_detail", {"customer": "12; DROP"})
+    assert bad_customer["error"]["code"] == "invalid_argument"
     reversed_range = await _call(
         monkeypatch, rec, "qbo_reports_cash_flow", {"start_date": "2026-03-01", "end_date": "2026-01-01"}
     )
