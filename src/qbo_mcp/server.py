@@ -14,6 +14,8 @@
 """FastMCP factory and the per-request credential middleware."""
 
 import contextvars
+import importlib
+import importlib.util
 import re
 import uuid
 from collections.abc import Callable
@@ -149,8 +151,12 @@ class GatewayCredentialsMiddleware:
             request_id_var.reset(rid_token)
 
 
-def create_mcp_server(settings: Settings | None = None) -> FastMCP:
-    """Build the FastMCP server and register every tool."""
+def create_mcp_server(settings: Settings | None = None, check_grant: Callable[[str], bool] | None = None) -> FastMCP:
+    """Build the FastMCP server and register every tool.
+
+    check_grant(tool_name) -> bool is the single grant gate for the schema-generated tools
+    (all off by default: without it none of them is registered).
+    """
     mcp = EnvelopeFastMCP(
         name="qbo-mcp",
         instructions=INSTRUCTIONS,
@@ -166,5 +172,17 @@ def create_mcp_server(settings: Settings | None = None) -> FastMCP:
 
     for module in (navigation, entities, extras, expenses, reports):
         module.register(mcp, client_factory)
+
+    # The schema-generated tools need their operation table; without it only the hand-written tools exist.
+    if importlib.util.find_spec(f"{__package__}.tools.generated_ops") is not None:
+        from .tools import generated
+
+        existing = {"qbo_navigate", "qbo_status"} | {t for names in navigation.DOMAINS.values() for t in names}
+        hooks = {}
+        for module in ("generated_notes", "generated_ops"):  # vendor guard(op, args, client) and shape(op, args, data), if any
+            if importlib.util.find_spec(f"{__package__}.tools.{module}") is not None:
+                loaded = importlib.import_module(f"{__package__}.tools.{module}")
+                hooks |= {k: getattr(loaded, k) for k in ("guard", "shape") if callable(getattr(loaded, k, None))}
+        generated.register(mcp, client_factory, check_grant=check_grant, existing=existing, **hooks)
 
     return mcp

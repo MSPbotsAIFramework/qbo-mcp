@@ -105,7 +105,7 @@ def register(mcp: FastMCP, client_factory: ClientFactory) -> None:
                 }
             )
 
-        return await run_tool("qbo_invoices_send", client_factory, action)
+        return await run_tool("qbo_invoices_send", client_factory, action, write=True)
 
     @mcp.tool(annotations=WRITES)
     async def qbo_attachables_upload(
@@ -150,7 +150,9 @@ def register(mcp: FastMCP, client_factory: ClientFactory) -> None:
             first = responses[0] if isinstance(responses, list) and responses else {}
             if isinstance(first, dict) and isinstance(first.get("Fault"), dict):
                 errors = first["Fault"].get("Error") or [{}]
-                raise QboError(400, f"QuickBooks rejected the upload: {errors[0].get('Message', 'unknown error')}")
+                raise QboError(
+                    400, f"QuickBooks rejected the upload: {errors[0].get('Message', 'unknown error')}", write=True
+                )
             return first.get("Attachable", payload) if isinstance(first, dict) else payload
 
-        return await run_tool("qbo_attachables_upload", client_factory, action)
+        return await run_tool("qbo_attachables_upload", client_factory, action, write=True)

@@ -31,6 +31,8 @@ logger = logging.getLogger("qbo_mcp.api")
 _TIMEOUT = httpx.Timeout(connect=5.0, read=60.0, write=30.0, pool=5.0)
 _MAX_RETRIES = 2
 _MAX_BACKOFF_SECONDS = 20.0
+# A plain-text answer to a read (e.g. a pre-signed download link) is kept whole up to this size.
+_READ_TEXT_CHARS = 100_000
 # Whole-call budget including retries; the gateway times a tool call out at 120s.
 _CALL_BUDGET_SECONDS = 100.0
 
@@ -87,16 +89,47 @@ def classify_status(status_code: int) -> tuple[str, bool]:
     return "upstream_error", True
 
 
+UNKNOWN = (
+    "Result unknown: the change may already have been carried out. "
+    "Check in QuickBooks first; do not run it again before that."
+)
+NOT_RUN = (
+    "Not carried out: QuickBooks is rate limiting (HTTP 429). Nothing was changed. "
+    "Wait a moment, then it can be sent again."
+)
+
+
 class QboError(Exception):
-    def __init__(self, status_code: int, message: str, fault_codes: tuple[str, ...] = ()):
+    """A failed QuickBooks call.
+
+    ``write`` marks an error of a change (anything that is not a read). Its envelope then says what is
+    known: ``outcome`` is "unknown" (the change may have been carried out; never retryable), "not_run"
+    (429, refused before processing; retryable) or None (refused with the vendor's own reason).
+    """
+
+    def __init__(
+        self,
+        status_code: int,
+        message: str,
+        fault_codes: tuple[str, ...] = (),
+        *,
+        write: bool = False,
+        outcome: Literal["unknown", "not_run"] | None = None,
+    ):
         self.status_code = status_code
         self.message = message
         self.fault_codes = fault_codes  # QuickBooks Fault error codes, e.g. ("2010",)
+        self.write = write
+        self.outcome = outcome
         super().__init__(f"QuickBooks API error {status_code}: {message}")
 
     def to_envelope(self) -> str:
+        if self.write and self.outcome == "unknown":
+            return error_envelope("upstream_error", f"{UNKNOWN} ({self.message})", False)
+        if self.write and self.outcome == "not_run":
+            return error_envelope("rate_limited", NOT_RUN, True)
         code, retryable = classify_status(self.status_code)
-        return error_envelope(code, self.message, retryable)
+        return error_envelope(code, self.message, retryable and not self.write)
 
 
 @dataclass(frozen=True)
@@ -151,37 +184,58 @@ class QboClient:
         path: str,
         params: dict[str, Any] | None = None,
         json_body: Any = None,
-        content: bytes | None = None,
+        content: bytes | str | None = None,
         content_type: str | None = None,
         files: dict[str, Any] | None = None,
         read: bool = False,
+        *,
+        headers: dict[str, str] | None = None,
+        form_body: dict[str, Any] | None = None,
+        multipart_body: dict[str, Any] | None = None,
+        strict_write: bool = False,
+        read_only: bool = False,
+        side_effect: bool = False,
+        **_ignored: Any,  # scopes, op, args: hints of the shared generator that QuickBooks does not use
     ) -> Any:
+        """Call the API; returns the parsed JSON body.
+
+        Anything that is not a read is a change: it is sent once and never retried (except a 429, which
+        QuickBooks refuses before processing), redirects are not followed, and every outcome that is not
+        known is raised as an error that says so. ``read`` / ``read_only`` mark a POST that only reads (a
+        query); ``strict_write`` and ``side_effect`` force a change (a GET that changes state).
+        """
         url = f"{self.base_url}/{path.strip('/')}"
         query = {"minorversion": MINOR_VERSION} | {k: v for k, v in (params or {}).items() if v is not None}
-        headers = {"Authorization": f"Bearer {self._credentials.access_token}", "Accept": "application/json"}
-        kwargs: dict[str, Any] = {"params": query, "headers": headers}
+        extra = {k: v for k, v in (headers or {}).items() if k.lower() not in ("authorization", "accept")}
+        headers = extra | {"Authorization": f"Bearer {self._credentials.access_token}", "Accept": "application/json"}
+        kwargs: dict[str, Any] = {"params": query, "headers": headers, "follow_redirects": False}
         if json_body is not None:
             kwargs["json"] = json_body
         elif content is not None:
             headers["Content-Type"] = content_type or "application/octet-stream"
-            kwargs["content"] = content
+            kwargs["content"] = content.encode("utf-8") if isinstance(content, str) else content
+        elif form_body is not None:
+            kwargs["data"] = form_body
+        elif multipart_body is not None:
+            kwargs["files"] = {
+                k: (None, v if isinstance(v, bytes | str) else json.dumps(v)) for k, v in multipart_body.items()
+            }
         elif files is not None:
             kwargs["files"] = files
-        is_read = read or method == "GET"
+        is_write = bool(strict_write or side_effect or (method.upper() != "GET" and not (read or read_only)))
         started = time.monotonic()
         attempt = 0
         while True:
             t0 = time.monotonic()
             resp: httpx.Response | None = None
-            error: QboError | None = None
+            detail = ""
             try:
                 resp = await self._client().request(method, url, **kwargs)
                 status = resp.status_code
             except httpx.TimeoutException:
-                status, error = 0, QboError(0, f"Timed out calling QuickBooks ({method} {path})")
+                status, detail = 0, f"Timed out calling QuickBooks ({method} {path})"
             except httpx.RequestError as e:
-                status = 0
-                error = QboError(0, f"Network error calling QuickBooks ({method} {path}): {type(e).__name__}")
+                status, detail = 0, f"Network error calling QuickBooks ({method} {path}): {type(e).__name__}"
 
             logger.info(
                 "qbo_api method=%s path=%s status=%s ms=%d attempt=%d intuit_tid=%s",
@@ -193,25 +247,59 @@ class QboClient:
                 resp.headers.get("intuit_tid", "-") if resp is not None else "-",
             )
 
-            # 429 is refused before processing, so any call may retry it; other
-            # failures are retried only for reads, so a write never runs twice.
-            retryable = status == 429 or (is_read and (status == 0 or status >= 500))
+            # Only reads are retried (429, timeouts, 5xx): a write is sent exactly once. A 429 on a
+            # write is reported as not carried out, so the caller may send it again.
+            retryable = not is_write and (status in (0, 429) or status >= 500)
             if retryable and attempt < _MAX_RETRIES:
                 delay = _retry_delay(resp, attempt)
                 if time.monotonic() - started + delay < _CALL_BUDGET_SECONDS:
                     attempt += 1
                     await asyncio.sleep(delay)
                     continue
-            if error is not None:
-                raise error
-            assert resp is not None
+            if resp is None:
+                raise self._failure(status, detail, is_write, "unknown")
+            if is_write:
+                return self._write_result(resp, path)
             if resp.status_code >= 400:
-                raise QboError(resp.status_code, _error_message(resp, path), _fault_codes(_parse_body(resp)))
-            payload = _parse_body(resp)
+                raise QboError(
+                    resp.status_code, self._scrub(_error_message(resp, path)), _fault_codes(_parse_body(resp))
+                )
+            payload = _parse_body(resp, _READ_TEXT_CHARS)
             # A request can succeed at HTTP level and still carry a Fault.
             if isinstance(payload, dict) and isinstance(payload.get("Fault"), dict):
-                raise QboError(400, _fault_text(payload["Fault"], path), _fault_codes(payload))
+                raise QboError(400, self._scrub(_fault_text(payload["Fault"], path)), _fault_codes(payload))
             return payload
+
+    def _scrub(self, text: str) -> str:
+        """Never let the caller's access token reach an error message, whatever the upstream echoes."""
+        token = self._credentials.access_token
+        return text.replace(token, "***") if token else text
+
+    def _failure(self, status: int, detail: str, is_write: bool, outcome: Literal["unknown", "not_run"]) -> QboError:
+        return QboError(status, self._scrub(detail), write=is_write, outcome=outcome if is_write else None)
+
+    def _write_result(self, resp: httpx.Response, path: str) -> Any:
+        """The answer to a change that was sent once: its payload, or an error that says what is known."""
+        status = resp.status_code
+        if status == 429:
+            raise QboError(status, "rate limited", write=True, outcome="not_run")
+        if 400 <= status < 500 and status != 408:
+            raise QboError(
+                status, self._scrub(_error_message(resp, path)), _fault_codes(_parse_body(resp)), write=True
+            )
+        if not 200 <= status < 300:
+            # timeout (408), 5xx, a redirect (never followed) or anything else: it may have gone through
+            raise QboError(status, f"QuickBooks answered HTTP {status} for {path}", write=True, outcome="unknown")
+        payload = _parse_body(resp)
+        if isinstance(payload, dict) and isinstance(payload.get("Fault"), dict):
+            raise QboError(400, self._scrub(_fault_text(payload["Fault"], path)), _fault_codes(payload), write=True)
+        if payload is None:
+            raise QboError(status, f"QuickBooks answered HTTP {status} with no content", write=True, outcome="unknown")
+        if isinstance(payload, dict) and set(payload) == {"raw_response"}:
+            raise QboError(
+                status, f"QuickBooks answered HTTP {status} with a body that is not JSON", write=True, outcome="unknown"
+            )
+        return payload
 
 
 def _retry_delay(resp: httpx.Response | None, attempt: int) -> float:
@@ -225,13 +313,13 @@ def _retry_delay(resp: httpx.Response | None, attempt: int) -> float:
     return min(float(2**attempt) * 2, _MAX_BACKOFF_SECONDS)
 
 
-def _parse_body(resp: httpx.Response) -> Any:
+def _parse_body(resp: httpx.Response, text_chars: int = 2000) -> Any:
     if not resp.content or not resp.content.strip():
         return None
     try:
         return resp.json()
     except ValueError:
-        return {"raw_response": resp.text[:2000]}
+        return {"raw_response": resp.text[:text_chars]}
 
 
 def _fault_codes(payload: Any) -> tuple[str, ...]:

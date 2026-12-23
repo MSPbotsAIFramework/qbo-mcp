@@ -25,7 +25,7 @@ from mcp.types import ToolAnnotations
 from pydantic import Field
 
 from .._json import dump_json_capped, error_envelope
-from ..api_client import QboClient, QboError
+from ..api_client import UNKNOWN, QboClient, QboError
 from ..config import DEFAULT_PAGE_SIZE, MAX_PAGE_SIZE
 
 logger = logging.getLogger("qbo_mcp.tools")
@@ -148,7 +148,9 @@ def add_tool(
     """
 
     async def tool(**kwargs: Any) -> str:
-        return await run_tool(name, client_factory, lambda client: handler(client, kwargs))
+        return await run_tool(
+            name, client_factory, lambda client: handler(client, kwargs), write=not annotations.readOnlyHint
+        )
 
     tool.__name__ = name
     tool.__doc__ = description
@@ -159,10 +161,13 @@ def add_tool(
     mcp.tool(name=name, description=description, annotations=annotations)(tool)
 
 
-async def run_tool(name: str, client_factory: ClientFactory, action: Callable[[QboClient], Awaitable[Any]]) -> str:
+async def run_tool(
+    name: str, client_factory: ClientFactory, action: Callable[[QboClient], Awaitable[Any]], write: bool = False
+) -> str:
     """Resolve the caller's client, run ``action``, and always return a string.
 
-    Errors never escape as exceptions: they become the standard error envelope.
+    Errors never escape as exceptions: they become the standard error envelope. After an unexpected
+    failure a ``write`` may already have been carried out, so it is never reported as retryable.
     """
     client = client_factory()
     if client is None:
@@ -180,6 +185,8 @@ async def run_tool(name: str, client_factory: ClientFactory, action: Callable[[Q
         return error_envelope("invalid_argument", str(e), False)
     except Exception as e:  # noqa: BLE001 - tools must never raise
         logger.warning("tool=%s outcome=unexpected error=%s ms=%d", name, type(e).__name__, _ms(started))
+        if write:
+            return error_envelope("upstream_error", f"{UNKNOWN} (unexpected error: {type(e).__name__})", False)
         return error_envelope("upstream_error", f"Unexpected error: {type(e).__name__}", True)
     logger.info("tool=%s outcome=ok ms=%d", name, _ms(started))
     if result is None:
