@@ -109,12 +109,6 @@ async def test_redirects_are_never_followed_even_by_a_client_that_follows():
     assert MAY_HAVE_RUN in _envelope(caught.value)["message"]
 
 
-async def test_429_is_retried_then_succeeds():
-    up = Upstream(httpx.Response(429, headers={"Retry-After": "1"}), _json(200, {"Invoice": {"Id": "1"}}))
-    assert await up.client().post("invoice", {"Line": []}) == {"Invoice": {"Id": "1"}}
-    assert len(up.requests) == 2
-
-
 async def test_429_that_persists_says_not_carried_out_and_is_retryable():
     up = Upstream(httpx.Response(429))
     with pytest.raises(QboError) as caught:
@@ -122,7 +116,17 @@ async def test_429_that_persists_says_not_carried_out_and_is_retryable():
     err = _envelope(caught.value)
     assert err["code"] == "rate_limited" and err["retryable"] is True
     assert err["message"].startswith("Not carried out") and "sent again" in err["message"]
-    assert len(up.requests) == 1 + api_client._MAX_RETRIES
+    assert len(up.requests) == 1
+
+
+async def test_429_on_a_write_is_not_retried_but_on_a_read_it_is():
+    up = Upstream(httpx.Response(429), _json(200, {"Invoice": {"Id": "1"}}))
+    with pytest.raises(QboError):
+        await up.client().post("invoice", {"Line": []})
+    assert len(up.requests) == 1
+    up = Upstream(httpx.Response(429), _json(200, {"CompanyInfo": {}}))
+    await up.client().get("companyinfo/123")
+    assert len(up.requests) == 2
 
 
 @pytest.mark.parametrize("status,code", [(400, "invalid_argument"), (403, "unauthorized"), (404, "not_found"), (422, "invalid_argument")])
@@ -291,3 +295,31 @@ async def test_401_on_a_write_says_to_reconnect():
     err = _envelope(caught.value)
     assert err["code"] == "unauthorized" and "reconnect" in err["message"] and err["retryable"] is False
     assert len(up.requests) == 1
+
+
+async def test_long_plain_text_answer_of_a_read_is_kept_whole():
+    link = "https://objects.example/file?sig=" + "a" * 5000
+    up = Upstream(httpx.Response(200, text=link))
+    assert await up.client().get("download/5") == {"raw_response": link}
+
+
+async def test_download_link_tool_returns_a_long_link_whole_through_the_server():
+    from starlette.testclient import TestClient
+
+    from qbo_mcp.__main__ import build_http_app
+    from qbo_mcp.tools import explicit
+
+    link = "https://objects.example/file?sig=" + "b" * 5000
+    up = Upstream(httpx.Response(200, text=link))
+    http = httpx.AsyncClient(transport=httpx.MockTransport(up))
+    headers = {"Accept": "application/json, text/event-stream", "X-Qbo-Access-Token": "t", "X-Qbo-Realm-Id": "123", explicit.HEADER: "1"}
+    body = {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "qbo_attachable_download_link", "arguments": {"attachable_id": "5"}}}
+    mp = pytest.MonkeyPatch()
+    mp.setattr(api_client, "_get_shared_http_client", lambda: http)
+    try:
+        with TestClient(build_http_app(create_mcp_server(check_grant=explicit.opened))) as client:
+            r = client.post("/mcp", json=body, headers=headers)
+    finally:
+        mp.undo()
+    assert r.status_code == 200 and link in r.text.replace("\\/", "/")
+    assert up.requests[0].url.path == BASE + "download/5"

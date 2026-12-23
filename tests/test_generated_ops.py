@@ -347,7 +347,11 @@ async def test_send_path():
     await _call(m, "qbo_invoice_send", {"invoice_id": "9", "sendTo": "a@example.com"})
     req = m.calls[0]
     assert req.method == "POST" and req.url.path == "/v3/company/123/invoice/9/send" and _q(req)["sendTo"] == "a@example.com"
-    assert not req.content or req.content == b""
+    assert req.content == b"" and req.headers["content-type"] == "application/octet-stream"
+    for name, ident in (("qbo_estimate_send", "estimate_id"), ("qbo_sales_receipt_send", "sales_receipt_id")):
+        m = Mock(lambda n, r: (200, {"X": {"Id": "9"}}))
+        await _call(m, name, {ident: "9"})
+        assert m.calls[0].headers["content-type"] == "application/octet-stream" and m.calls[0].content == b""
     m = Mock()
     out = json.loads(await _call(m, "qbo_invoice_send", {"invoice_id": "9", "sendTo": "not-an-email"}))
     assert out["error"]["code"] == "invalid_argument" and not m.calls
@@ -464,3 +468,37 @@ def test_template_would_drop_sync_token_without_shape():
     """Documents why shape() exists: generated.slim treats any key with the word Token as a secret."""
     assert "SyncToken" not in G.slim({"Id": "1", "SyncToken": "3"})
     assert N.shape(BY["qbo_invoice_get"], {}, {"Invoice": {"SyncToken": "3"}}) == '{"Invoice":{"SyncToken":"3"}}'
+
+
+@pytest.mark.parametrize("args", [{"maxResults": 0}, {"startPosition": 0}, {"maxResults": -1}])
+async def test_query_refuses_zero_paging(args):
+    m = Mock()
+    out = json.loads(await _call(m, "qbo_invoice_query", args))
+    assert out["error"]["code"] == "invalid_argument" and not m.calls
+
+
+def test_file_links_withheld_everywhere():
+    for f in ("ThumbnailFileAccessUri", "ThumbnailTempDownloadUri", "TempDownloadUri", "FileAccessUri", "InvoiceLink"):
+        assert f in O.DROP_FIELDS
+    blob = json.dumps(O.OPS) + json.dumps(O.QUERY_SPECS)
+    assert "Thumbnail" not in blob and "TempDownloadUri" not in blob and "InvoiceLink" not in blob
+
+
+async def test_attachable_answers_lose_links():
+    row = {"Id": "1", "FileName": "a.pdf", "TempDownloadUri": "https://x/1", "ThumbnailTempDownloadUri": "https://x/2",
+           "ThumbnailFileAccessUri": "/v3/x", "FileAccessUri": "/v3/y"}
+    m = Mock(lambda n, r: (200, {"QueryResponse": {"Attachable": [row]}, "CDCResponse": [{"QueryResponse": [{"Attachable": [row]}]}]}))
+    for name, args in (("qbo_attachable_query", {}), ("qbo_cdc", {"entities": ["Attachable"], "changedSince": "2026-01-01"})):
+        out = await _call(m, name, args)
+        assert "a.pdf" in out and "Thumbnail" not in out and "x/1" not in out and "FileAccessUri" not in out
+    bad = json.loads(await _call(m, "qbo_attachable_query", {"filters": ["ThumbnailTempDownloadUri = x"]}))
+    assert bad["error"]["code"] == "invalid_argument"
+
+
+async def test_cut_hints_for_cdc_and_reports():
+    rows = [{"Id": str(i)} for i in range(60)]
+    m = Mock(lambda n, r: (200, {"CDCResponse": [{"QueryResponse": [{"Customer": rows}]}], "Rows": {"Row": rows}}))
+    out = await _call(m, "qbo_cdc", {"entities": ["Customer"], "changedSince": "2026-01-01"})
+    assert "later changedSince" in out and "no paging parameter" not in out
+    out = await _call(m, "qbo_report_profit_and_loss", {})
+    assert "narrow the date range" in out and "no paging parameter" not in out

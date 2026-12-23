@@ -79,12 +79,18 @@ def _restore(text: str) -> str:
     return text.replace(_MARK, "SyncToken")
 
 
+_CUT = {"qbo_cdc": "use a later changedSince or fewer entities",
+        "report": "narrow the date range, use fewer filters or a coarser summarize_column_by"}
+
+
 def shape(op: dict, kw: dict, data: Any) -> str | None:
     """Answer text for a successful call: the template's trimming, with SyncToken kept."""
     if op["name"] in SECRET_TOOLS or not isinstance(data, (dict, list)):
         return None
     params = frozenset(p["py"] for p in op["params"])
-    return _restore(_gen().render(_protect(data), params))
+    text = _restore(_gen().render(_protect(data), params))
+    note = _CUT.get(op["name"] if op["name"] == "qbo_cdc" else op.get("kind"))
+    return text.replace(_gen()._more_hint(params), note) if note else text
 
 
 def _err(code: str, msg: str, retryable: bool = False) -> str:
@@ -171,8 +177,8 @@ def build_query(op: dict, args: dict) -> tuple[str, int, int]:
     else:
         order_sql = f"ORDERBY Id{desc}" if spec["fields"] else ""
     try:
-        first = int(args.get("startPosition") or 1)
-        size = int(args.get("maxResults") or PAGE_MAX)
+        first = 1 if args.get("startPosition") is None else int(args["startPosition"])
+        size = PAGE_MAX if args.get("maxResults") is None else int(args["maxResults"])
     except (TypeError, ValueError) as exc:
         raise ValueError("startPosition and maxResults must be whole numbers.") from exc
     if first < 1 or not 1 <= size <= PAGE_MAX:
@@ -204,8 +210,27 @@ def _page(entity: str, items: list, first: int, size: int, params: frozenset) ->
     return json.dumps(out, ensure_ascii=False, separators=(",", ":"))
 
 
+def _octet_stream(client: Any) -> None:
+    """Send emails go out as an empty POST with Content-Type application/octet-stream, as QuickBooks expects."""
+    if getattr(client, "_send_wrapped", False):
+        return
+    inner = client.request
+
+    async def request(method, path, *a, **kw):
+        if str(path).rstrip("/").endswith("/send") and kw.get("json_body") is None:
+            kw.setdefault("content", b"")
+            kw.setdefault("content_type", "application/octet-stream")
+        return await inner(method, path, *a, **kw)
+
+    client.request = request
+    client._send_wrapped = True
+
+
 async def guard(op: dict, args: dict, client: Any) -> str | None:
     """Runs the query tools itself (see module doc); returns None for every other tool."""
+    if op.get("kind") == "send":
+        _octet_stream(client)
+        return None
     if op.get("kind") != "query":
         return None
     if getattr(client, "header_error", None):

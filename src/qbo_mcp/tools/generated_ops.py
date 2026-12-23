@@ -2,7 +2,7 @@
 by /work/out/qbo-gen/gen_qbo_ops.py. See generated.py for how it is registered; hooks live in generated_notes.py."""
 SPEC_VERSION = 'intuit-java-sdk-master-2026-12-24'
 # Response keys removed wherever they occur: national ids, tax ids, bank details, cost and pay rates, card data, file links.
-DROP_FIELDS = ('AvgCost', 'BankAccountName', 'BankAccountNumber', 'BankBranchIdentifier', 'BankNum', 'BillRate', 'BusinessNumber', 'CostRate', 'CreditChargeInfo', 'CreditChargeResponse', 'EmployerId', 'FileAccessUri', 'HourlyRate', 'MerchantAcctNum', 'PrimaryTaxIdentifier', 'PurchaseCost', 'ResaleNum', 'SSN', 'SecondaryTaxIdentifier', 'TaxIdentifier', 'TempDownloadUri', 'VendorBankAccountDetail')
+DROP_FIELDS = ('AvgCost', 'BankAccountName', 'BankAccountNumber', 'BankBranchIdentifier', 'BankNum', 'BillRate', 'BusinessNumber', 'CostRate', 'CreditChargeInfo', 'CreditChargeResponse', 'EmployerId', 'FileAccessUri', 'HourlyRate', 'InvoiceLink', 'MerchantAcctNum', 'PrimaryTaxIdentifier', 'PurchaseCost', 'ResaleNum', 'SSN', 'SecondaryTaxIdentifier', 'TaxIdentifier', 'TempDownloadUri', 'ThumbnailFileAccessUri', 'ThumbnailTempDownloadUri', 'VendorBankAccountDetail')
 DROP_PATTERN = r'^ssn$|tax_?identifier$|^bank_?(num|account_?number|account_?name|branch_?identifier)$|routing|(cost|bill|hourly)_?rate$|purchase_?cost|^avg_?cost$|^credit_?charge'
 # No live account has called these tools yet; their descriptions say so.
 UNTESTED = True
@@ -46,8 +46,6 @@ QUERY_SPECS = {'qbo_account_query': {'entity': 'Account',
                                      'PlaceName': 'str',
                                      'Note': 'str',
                                      'Tag': 'str',
-                                     'ThumbnailFileAccessUri': 'str',
-                                     'ThumbnailTempDownloadUri': 'str',
                                      'MetaData.CreateTime': 'date',
                                      'MetaData.LastUpdatedTime': 'date'}},
  'qbo_bill_query': {'entity': 'Bill',
@@ -418,7 +416,6 @@ QUERY_SPECS = {'qbo_account_query': {'entity': 'Account',
                                   'invoiceStatus': 'str',
                                   'callToAction': 'str',
                                   'LessCIS': 'num',
-                                  'InvoiceLink': 'str',
                                   'MetaData.CreateTime': 'date',
                                   'MetaData.LastUpdatedTime': 'date'}},
  'qbo_item_query': {'entity': 'Item',
@@ -1082,8 +1079,7 @@ OPS = [{'name': 'qbo_account_get',
               'csv': False,
               'desc': "Filters, each a string 'Field op value' with op one of = < > <= >= LIKE IN (IN takes a comma list; LIKE takes % "
                       'wildcards), all combined with AND. Dates as YYYY-MM-DD, booleans true/false. Allowed fields only: Id, FileName, '
-                      'Size, ContentType, Category, Lat, Long, PlaceName, Note, Tag, ThumbnailFileAccessUri, ThumbnailTempDownloadUri, '
-                      'MetaData.CreateTime, MetaData.LastUpdatedTime.',
+                      'Size, ContentType, Category, Lat, Long, PlaceName, Note, Tag, MetaData.CreateTime, MetaData.LastUpdatedTime.',
               'local': True},
              {'py': 'order_by',
               'wire': 'order_by',
@@ -1102,9 +1098,7 @@ OPS = [{'name': 'qbo_account_get',
                        'Note',
                        'PlaceName',
                        'Size',
-                       'Tag',
-                       'ThumbnailFileAccessUri',
-                       'ThumbnailTempDownloadUri'],
+                       'Tag'],
               'csv': False,
               'desc': 'Field to sort by (default Id).',
               'local': True},
@@ -1161,8 +1155,7 @@ OPS = [{'name': 'qbo_account_get',
   'body': {'kind': 'json',
            'req': True,
            'desc': 'JSON object, the Attachable record to create (no Id or SyncToken). Documented fields: CustomField, AttachableRef, '
-                   'FileName, Size, ContentType, Category, Lat, Long, PlaceName, Note, Tag, ThumbnailFileAccessUri, '
-                   'ThumbnailTempDownloadUri, AttachableEx',
+                   'FileName, Size, ContentType, Category, Lat, Long, PlaceName, Note, Tag, AttachableEx',
            'ct': 'application/json'},
   'oid': 'attachable_create',
   'kind': 'create',
@@ -1187,7 +1180,7 @@ OPS = [{'name': 'qbo_account_get',
            'desc': 'JSON object: Id and SyncToken of the attachable (from the get tool), "sparse": true, and only the fields to change. A '
                    'body without "sparse": true is refused (it would blank every field not sent). Lines, when sent, replace all lines. '
                    'Documented fields: CustomField, AttachableRef, FileName, Size, ContentType, Category, Lat, Long, PlaceName, Note, Tag, '
-                   'ThumbnailFileAccessUri, ThumbnailTempDownloadUri, AttachableEx',
+                   'AttachableEx',
            'ct': 'application/json'},
   'oid': 'attachable_update',
   'kind': 'update',
@@ -3413,7 +3406,7 @@ OPS = [{'name': 'qbo_account_get',
                       'ApplyTaxAfterDiscount, TemplateRef, PrintStatus, EmailStatus, ARAccountRef, Balance, HomeBalance, FinanceCharge, '
                       'PaymentMethodRef, PaymentRefNum, PaymentType, DepositToAccountRef, DiscountRate, DiscountAmt, GovtTxnRefIdentifier, '
                       'TaxExemptionRef, Deposit, AllowIPNPayment, AllowOnlinePayment, AllowOnlineCreditCardPayment, AllowOnlineACHPayment, '
-                      'EInvoiceStatus, ECloudStatusTimeStamp, invoiceStatus, callToAction, LessCIS, InvoiceLink, MetaData.CreateTime, '
+                      'EInvoiceStatus, ECloudStatusTimeStamp, invoiceStatus, callToAction, LessCIS, MetaData.CreateTime, '
                       'MetaData.LastUpdatedTime.',
               'local': True},
              {'py': 'order_by',
@@ -3446,7 +3439,6 @@ OPS = [{'name': 'qbo_account_get',
                        'HomeBalance',
                        'HomeTotalAmt',
                        'Id',
-                       'InvoiceLink',
                        'LessCIS',
                        'MetaData.CreateTime',
                        'MetaData.LastUpdatedTime',
@@ -3530,7 +3522,7 @@ OPS = [{'name': 'qbo_account_get',
                    'FinanceCharge, PaymentMethodRef, PaymentRefNum, PaymentType, CheckPayment, CreditCardPayment, DepositToAccountRef, '
                    'DeliveryInfo, DiscountRate, DiscountAmt, GovtTxnRefIdentifier, TaxExemptionRef, Deposit, AllowIPNPayment, '
                    'AllowOnlinePayment, AllowOnlineCreditCardPayment, AllowOnlineACHPayment, EInvoiceStatus, ECloudStatusTimeStamp, '
-                   'invoiceStatus, callToAction, invoiceStatusLog, InvoiceEx, LessCIS, InvoiceLink',
+                   'invoiceStatus, callToAction, invoiceStatusLog, InvoiceEx, LessCIS',
            'ct': 'application/json'},
   'oid': 'invoice_create',
   'kind': 'create',
@@ -3562,7 +3554,7 @@ OPS = [{'name': 'qbo_account_get',
                    'BillEmailBcc, ARAccountRef, Balance, HomeBalance, FinanceCharge, PaymentMethodRef, PaymentRefNum, PaymentType, '
                    'CheckPayment, CreditCardPayment, DepositToAccountRef, DeliveryInfo, DiscountRate, DiscountAmt, GovtTxnRefIdentifier, '
                    'TaxExemptionRef, Deposit, AllowIPNPayment, AllowOnlinePayment, AllowOnlineCreditCardPayment, AllowOnlineACHPayment, '
-                   'EInvoiceStatus, ECloudStatusTimeStamp, invoiceStatus, callToAction, invoiceStatusLog, InvoiceEx, LessCIS, InvoiceLink',
+                   'EInvoiceStatus, ECloudStatusTimeStamp, invoiceStatus, callToAction, invoiceStatusLog, InvoiceEx, LessCIS',
            'ct': 'application/json'},
   'oid': 'invoice_update',
   'kind': 'update',

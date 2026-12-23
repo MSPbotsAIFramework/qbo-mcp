@@ -31,6 +31,8 @@ logger = logging.getLogger("qbo_mcp.api")
 _TIMEOUT = httpx.Timeout(connect=5.0, read=60.0, write=30.0, pool=5.0)
 _MAX_RETRIES = 2
 _MAX_BACKOFF_SECONDS = 20.0
+# A plain-text answer to a read (e.g. a pre-signed download link) is kept whole up to this size.
+_READ_TEXT_CHARS = 100_000
 # Whole-call budget including retries; the gateway times a tool call out at 120s.
 _CALL_BUDGET_SECONDS = 100.0
 
@@ -245,9 +247,9 @@ class QboClient:
                 resp.headers.get("intuit_tid", "-") if resp is not None else "-",
             )
 
-            # 429 is refused before processing, so any call may retry it; other
-            # failures are retried only for reads, so a write never runs twice.
-            retryable = status == 429 or (not is_write and (status == 0 or status >= 500))
+            # Only reads are retried (429, timeouts, 5xx): a write is sent exactly once. A 429 on a
+            # write is reported as not carried out, so the caller may send it again.
+            retryable = not is_write and (status in (0, 429) or status >= 500)
             if retryable and attempt < _MAX_RETRIES:
                 delay = _retry_delay(resp, attempt)
                 if time.monotonic() - started + delay < _CALL_BUDGET_SECONDS:
@@ -262,7 +264,7 @@ class QboClient:
                 raise QboError(
                     resp.status_code, self._scrub(_error_message(resp, path)), _fault_codes(_parse_body(resp))
                 )
-            payload = _parse_body(resp)
+            payload = _parse_body(resp, _READ_TEXT_CHARS)
             # A request can succeed at HTTP level and still carry a Fault.
             if isinstance(payload, dict) and isinstance(payload.get("Fault"), dict):
                 raise QboError(400, self._scrub(_fault_text(payload["Fault"], path)), _fault_codes(payload))
@@ -311,13 +313,13 @@ def _retry_delay(resp: httpx.Response | None, attempt: int) -> float:
     return min(float(2**attempt) * 2, _MAX_BACKOFF_SECONDS)
 
 
-def _parse_body(resp: httpx.Response) -> Any:
+def _parse_body(resp: httpx.Response, text_chars: int = 2000) -> Any:
     if not resp.content or not resp.content.strip():
         return None
     try:
         return resp.json()
     except ValueError:
-        return {"raw_response": resp.text[:2000]}
+        return {"raw_response": resp.text[:text_chars]}
 
 
 def _fault_codes(payload: Any) -> tuple[str, ...]:
