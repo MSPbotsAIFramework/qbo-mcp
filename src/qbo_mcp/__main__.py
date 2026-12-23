@@ -22,6 +22,7 @@ from starlette.responses import JSONResponse
 from starlette.routing import Mount, Route
 
 from .config import Settings, get_settings
+from .tools import explicit
 from .server import GatewayCredentialsMiddleware, create_mcp_server, request_id_var
 
 
@@ -63,7 +64,7 @@ def build_http_app(mcp: FastMCP) -> Starlette:
 def main() -> None:
     settings: Settings = get_settings()
     configure_logging(settings.log_level)
-    app = build_http_app(create_mcp_server(settings))
+    app = build_http_app(create_mcp_server(settings, check_grant=explicit.opened))
 
     import uvicorn
 
